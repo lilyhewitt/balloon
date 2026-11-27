@@ -197,31 +197,35 @@ const GLYPH_FILES = { '!': 'excl', '?': 'q', ':': 'colon', '+': 'plus', 'x': 'ti
 function trimCanvas(img) {
   const c = canvas(img.width, img.height), x = c.getContext('2d'); x.drawImage(img, 0, 0);
   const d = x.getImageData(0, 0, c.width, c.height).data;
-  let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
-  for (let y = 0; y < c.height; y++) for (let xx = 0; xx < c.width; xx++) if (d[(y * c.width + xx) * 4 + 3] > 12) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  // bounding box of the solid strokes only: a row/column counts when it has 2+ well-covered pixels,
+  // so stray crayon specks don't push letters apart
+  const colN = new Array(c.width).fill(0), rowN = new Array(c.height).fill(0);
+  for (let y = 0; y < c.height; y++) for (let xx = 0; xx < c.width; xx++) if (d[(y * c.width + xx) * 4 + 3] > 70) { colN[xx]++; rowN[y]++; }
+  let x0 = colN.findIndex(v => v >= 2), x1 = c.width - 1 - [...colN].reverse().findIndex(v => v >= 2);
+  let y0 = rowN.findIndex(v => v >= 2), y1 = c.height - 1 - [...rowN].reverse().findIndex(v => v >= 2);
+  if (x0 < 0 || y0 < 0) { x0 = 0; y0 = 0; x1 = c.width - 1; y1 = c.height - 1; }
   if (x1 < x0) return c;
   const o = canvas(x1 - x0 + 1, y1 - y0 + 1); o.getContext('2d').drawImage(c, -x0, -y0); return o;
 }
 function buildGlyphs() {
   GLYPH = {};
-  for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') if (IMG['g_' + ch]) GLYPH[ch] = { img: IMG['g_' + ch], kind: 'cap' };
-  for (const [ch, n] of Object.entries(GLYPH_FILES)) if (IMG['g_' + n]) GLYPH[ch] = { img: IMG['g_' + n], kind: { ':': 'cap', '!': 'cap', '?': 'cap', '&': 'cap', '+': 'mid', 'x': 'midsmall', '.': 'dot', "'": 'top', '-': 'mid' }[ch] };
+  for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') if (IMG['g_' + ch]) GLYPH[ch] = { img: trimCanvas(IMG['g_' + ch]), kind: 'cap' };
+  // every glyph gets a fixed size relative to the capital height, so all letters match
+  const KIND = { '!': ['cap', 1], '?': ['cap', 1], '&': ['cap', 1], ':': ['base', 0.68], '+': ['mid', 0.62], 'x': ['mid', 0.58], '.': ['base', 0.2], "'": ['top', 0.3], '-': ['midw', 0.5] };
+  for (const [ch, n] of Object.entries(GLYPH_FILES)) if (IMG['g_' + n]) GLYPH[ch] = { img: trimCanvas(IMG['g_' + n]), kind: KIND[ch][0], k: KIND[ch][1] };
   for (let i = 0; i <= 9; i++) GLYPH[String(i)] = { img: trimCanvas(IMG['d' + i]), kind: 'cap' };
   GLYPH['M2'] = null;
 }
-const CAPH = 62; // typical letter height in Lily's sheet (px)
 function glyphText(str, size, color, o) {
-  const cap = size * 0.72, gap = cap * 0.07, sp = cap * 0.42, pad = cap * 0.35;
+  const cap = size * 0.72, gap = cap * 0.15, sp = cap * 0.55, pad = cap * 0.35;
   const items = []; let w = 0;
   for (const ch of str) {
     if (ch === ' ') { w += sp; continue; }
     const g = GLYPH[ch]; if (!g) return null;
     const ih = g.img.height, iw = g.img.width;
-    let h;
-    if (g.kind === 'cap') h = cap * (ih + (CAPH - ih) * 0.6) / CAPH; // even out the hand-drawn heights a little
-    else if (g.kind === 'midsmall') h = cap * 0.62;
-    else h = cap * ih / CAPH;
-    const gw = iw * h / ih;
+    let h, gw;
+    if (g.kind === 'midw') { gw = cap * g.k; h = Math.max(cap * 0.08, ih * gw / iw); }   // dash: set by width
+    else { h = cap * (g.k || 1); gw = iw * h / ih; }
     items.push({ g, x: w, w: gw, h }); w += gw + gap;
   }
   w -= gap;
@@ -230,7 +234,7 @@ function glyphText(str, size, color, o) {
   const [L, lx] = hiCanvas(c.cssW, c.cssH);
   for (const it of items) {
     const k = it.g.kind;
-    const y = k === 'cap' || k === 'dot' ? base - it.h : k === 'top' ? base - cap : base - cap / 2 - it.h / 2;
+    const y = k === 'cap' || k === 'base' ? base - it.h : k === 'top' ? base - cap : base - cap / 2 - it.h / 2;
     lx.drawImage(it.g.img, pad + it.x, y, it.w, it.h);
   }
   lx.globalCompositeOperation = 'source-atop'; lx.fillStyle = color; lx.fillRect(0, 0, c.cssW, c.cssH);
@@ -592,7 +596,7 @@ function titleLayout() {
     logo: { x: W / 2, y: H * 0.15, s: (W * 0.76) / IMG.logo.width },
     sub: { x: W / 2, y: H * 0.15 + 74 * U },
     cards: [R(W * 0.28, H * 0.44, cw, chh), R(W * 0.72, H * 0.44, cw, chh)],
-    modes: [R(W / 2 - 62 * U, H * 0.615, 112 * U, 36 * U), R(W / 2 + 62 * U, H * 0.615, 112 * U, 36 * U)],
+    modes: [R(W / 2 - 72 * U, H * 0.615, 130 * U, 38 * U), R(W / 2 + 72 * U, H * 0.615, 130 * U, 38 * U)],
     btn: R(W / 2, H * 0.72, bw, bi.height * bs), bs,
     best: R(W / 2, H * 0.72 + 60 * U, 150 * U, 40 * U),
     sound: R(W - 34 * U, 36 * U, 40 * U, 40 * U),
@@ -651,7 +655,8 @@ function herCard(w, h, tint, seed, fillCol) {
 const paperCard = (w, h, seed) => herCard(w, h, null, seed);
 function textPill(label, w, h, fill, hatchC, seed, color) {
   return ui('tp' + label + fill, () => {
-    const p = pill(w, h, fill, hatchC, seed), tx = crayonText(label, h * 0.6, color || '#fffaf2', { grain: 0.25 });
+    const tx = crayonText(label, TXT(), color || '#fffaf2', { grain: 0.25 });
+    const p = pill(Math.max(w, tx.cssW - TXT() * 0.5 + 44 * U), h, fill, hatchC, seed); // never squeeze the words
     const [c, x] = hiCanvas(p.cssW, p.cssH);
     x.drawImage(p, 0, 0, p.cssW, p.cssH);
     x.drawImage(tx, (p.cssW - tx.cssW) / 2, (p.cssH - tx.cssH) / 2, tx.cssW, tx.cssH);
@@ -681,6 +686,7 @@ function iconBtn(kind) {
     return c;
   });
 }
+const TXT = () => 24 * U; // the single size used for all words
 const label = (txt, size, color, outline) => ui('tx' + txt + size + color + (outline || ''), () => crayonText(txt, size, color, { outline }));
 
 /* ---------- input ---------- */
@@ -883,8 +889,8 @@ function nearMiss(o, B) {
   const pts = 5 * combo; bonus += pts;
   let cx = 0, cy = 0; for (const b of B) { cx += b.x; cy += b.y; } cx /= B.length; cy /= B.length;
   const mx = (cx + player.x) / 2, my = (cy + player.y) / 2;
-  floats.push({ img: label('+' + pts, (combo > 2 ? 30 : 24) * U, C.pink, '#fffaf2'), x: player.x + (cx > player.x ? -40 : 40) * U, y: player.y - 70 * U, age: 0 });
-  if (combo > 1) floats.push({ img: label('x' + combo, 22 * U, C.purple, '#fffaf2'), x: player.x + (cx > player.x ? -44 : 44) * U, y: player.y - 40 * U, age: -0.05 });
+  floats.push({ img: label('+' + pts, TXT(), C.pink, '#fffaf2'), x: player.x + (cx > player.x ? -40 : 40) * U, y: player.y - 70 * U, age: 0 });
+  if (combo > 1) floats.push({ img: label('x' + combo, TXT(), C.purple, '#fffaf2'), x: player.x + (cx > player.x ? -44 : 44) * U, y: player.y - 40 * U, age: -0.05 });
   for (let i = 0; i < 5 + combo; i++) { const a = Math.random() * 6.283, v = rnd(60, 160) * U; parts.push({ img: UI.sparkle, x: mx, y: my, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 80 * U, life: rnd(0.5, 0.9), age: 0 }); }
   sTick(820 + Math.min(combo, 8) * 90, 0.06);
 }
@@ -892,7 +898,7 @@ function startLanding() {
   state = 'land'; landT = 0; won = true; drag = null;
   landFrom = { x: player.x, y: player.y };
   bonus += 300;
-  floats.push({ img: label('+300', 32 * U, C.pink, '#fffaf2'), x: W / 2, y: H * 0.5, age: 0 });
+  floats.push({ img: label('+300', TXT(), C.pink, '#fffaf2'), x: W / 2, y: H * 0.5, age: 0 });
   finishRun();
 }
 function finishRun() {
@@ -1062,9 +1068,7 @@ function drawTitle() {
   drawSprite(IMG.btn_start, L.btn.x, L.btn.y + Math.sin(t * 3) * 2 * U, L.bs);
   if (best > 0) {
     drawUI(ui('bestpill', () => pill(L.best.w, L.best.h, 'rgba(255,252,243,0.85)', C.paperHatch, 31)), L.best.x, L.best.y);
-    const lb = label(mode === 'daily' ? 'TODAY' : 'BEST', 17 * U, C.ink), nw = numberWidth(best, 22 * U, false), tot = lb.cssW * 0.8 + nw;
-    drawUI(lb, L.best.x - tot / 2 + lb.cssW * 0.4, L.best.y - 1 * U);
-    drawNumber(best, L.best.x - tot / 2 + lb.cssW * 0.8 + nw / 2, L.best.y, 22 * U, false, 1, true);
+    drawUI(label((mode === 'daily' ? 'TODAY ' : 'BEST ') + best, TXT(), C.ink), L.best.x, L.best.y);
   }
   drawUI(iconBtn(muted ? 'mute' : 'sound'), L.sound.x, L.sound.y);
 }
@@ -1074,7 +1078,7 @@ function drawHUD() {
   drawUI(p, W / 2, y);
   drawUI(UI.sparkle, W / 2 - nw / 2 - 12 * U, y, 1.15);
   drawNumber(sc, W / 2 + 10 * U, y, 30 * U, false, 1, true);
-  if (combo > 1 && t - lastNear < 3) drawUI(label('x' + combo, 22 * U, C.purple, '#fffaf2'), W / 2 + w / 2 + 14 * U, y + 2 * U, 1, clamp((3 - (t - lastNear)) / 0.6, 0, 1));
+  if (combo > 1 && t - lastNear < 3) drawUI(label('x' + combo, TXT(), C.purple, '#fffaf2'), W / 2 + w / 2 + 14 * U, y + 2 * U, 1, clamp((3 - (t - lastNear)) / 0.6, 0, 1));
   drawUI(iconBtn('pause'), pauseBtn().x, pauseBtn().y);
   drawAltBar();
   if (banner) {
@@ -1105,7 +1109,7 @@ function drawPause() {
   ctx.save(); ctx.fillStyle = 'rgba(31,36,86,0.35)'; ctx.fillRect(-OX, 0, VW, H); ctx.restore();
   const L = pauseLayout();
   drawUI(ui('pausecard', () => paperCard(L.card.w, L.card.h, 51)), L.card.x, L.card.y);
-  drawUI(label('PAUSED', 34 * U, C.purple), W / 2, L.card.y - 78 * U);
+  drawUI(label('PAUSED', TXT(), C.purple), W / 2, L.card.y - 78 * U);
   drawUI(textPill('RESUME', L.go.w, L.go.h, C.purple, '#7a5ab8', 61), L.go.x, L.go.y);
   drawUI(textPill('MENU', L.home.w, L.home.h, C.steel, '#8fb1cc', 62), L.home.x, L.home.y);
   drawUI(iconBtn(muted ? 'mute' : 'sound'), L.sound.x, L.sound.y);
@@ -1129,17 +1133,15 @@ function drawOver() {
   const hh = Math.min(22 * U, ch * 0.08);
   if (won) {
     const ts = Math.floor(resultT / 60) + ':' + String(Math.floor(resultT % 60)).padStart(2, '0');
-    drawUI(label('TIME ' + ts, hh * 1.05, C.ink), W / 2, top + ch * 0.6, 1, a);
+    drawUI(label('TIME ' + ts, TXT(), C.ink), W / 2, top + ch * 0.6, 1, a);
   } else drawNumber(resultH, W / 2, top + ch * 0.6, hh, true, a, true);
   const by = top + ch * 0.81;
   if (newBest) {
-    const r = ui('nb', () => pill(150 * U, 38 * U, C.pink, '#f39ac0', 81));
+    const nbl = label('NEW BEST!', TXT(), '#fffaf2'), r = ui('nb', () => pill(nbl.cssW - TXT() * 0.5 + 44 * U, 40 * U, C.pink, '#f39ac0', 81));
     drawUI(r, W / 2, by, 1 + Math.sin(t * 5) * 0.03, a);
-    drawUI(label('NEW BEST!', 22 * U, '#fffaf2'), W / 2, by - 2 * U, 1, a);
+    drawUI(label('NEW BEST!', TXT(), '#fffaf2'), W / 2, by, 1, a);
   } else if (best > 0) {
-    const lb = label(mode === 'daily' ? 'TODAY' : 'BEST', 18 * U, C.ink), nw2 = numberWidth(best, 24 * U, false), tot = lb.cssW * 0.8 + nw2;
-    drawUI(lb, W / 2 - tot / 2 + lb.cssW * 0.4, by - 1 * U, 1, a);
-    drawNumber(best, W / 2 - tot / 2 + lb.cssW * 0.8 + nw2 / 2, by, 24 * U, false, a, true);
+    drawUI(label((mode === 'daily' ? 'TODAY ' : 'BEST ') + best, TXT(), C.ink), W / 2, by, 1, a);
   }
   if (overT > 0.6) {
     const b = clamp((overT - 0.6) / 0.3, 0, 1);
@@ -1148,7 +1150,7 @@ function drawOver() {
     if (mode === 'daily') drawUI(textPill('SHARE', L.share.w, L.share.h, C.pink, '#f39ac0', 64), L.share.x, L.share.y, 1, b);
   }
   if (toast) {
-    const tl = label(toast.txt, 18 * U, '#fffaf2'), tp = ui('toast' + toast.txt, () => pill(tl.cssW + 20 * U, 40 * U, C.purple, '#7a5ab8', 88));
+    const tl = label(toast.txt, TXT(), '#fffaf2'), tp = ui('toast' + toast.txt, () => pill(tl.cssW + 20 * U, 40 * U, C.purple, '#7a5ab8', 88));
     const ta = clamp(Math.min(toast.age / 0.15, (1.8 - toast.age) / 0.3), 0, 1);
     drawUI(tp, W / 2, H - 40 * U, 1, ta); drawUI(tl, W / 2, H - 42 * U, 1, ta);
   }
@@ -1192,6 +1194,7 @@ function frame(ts) {
   last = ts;
   update(dt); draw();
 }
+window.__textSheet = () => { const L = ['TO THE MOON! BEST 420', 'PAUSED RESUME MENU', 'FREE FLY DAILY SHARE', 'NEW BEST! TODAY 1234', 'TIME 1:23 +5 x3 +300', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'COPIED! SHARE NOT AVAILABLE HERE', "WHAT'S UP? A&B - 5.0"]; const c = canvas(1000, L.length * 70), x = c.getContext('2d'); x.fillStyle = '#fffcf3'; x.fillRect(0, 0, 1000, c.height); L.forEach((s, i) => { const g = crayonText(s, 40, C.ink); x.drawImage(g, 10, i * 70, g.cssW, g.cssH); }); return c.toDataURL(); };
 window.__game = { get state() { return state; }, get meters() { return meters(); }, get score() { return score(); }, get combo() { return combo; },
   get ghost() { return !!ghost; }, setMode: m => { mode = m; }, start: () => startGame(), pause: () => pauseGame(),
   setCam: v => { cam = v * U * 10; nextWy = cam + H; while (bannerIdx < BANNERS.length && BANNERS[bannerIdx][0] < v - 5) bannerIdx++; } };
