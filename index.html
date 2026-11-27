@@ -652,8 +652,62 @@ function herCard(w, h, tint, seed, fillCol) {
   x.drawImage(f, 0, 0, c.cssW, c.cssH);
   return c;
 }
-// flat paper card: one soft crayon fill, rounded, no border or hatching
-const flatCard = (w, h, seed, fillCol) => crayonShape(w, h, { fill: fillCol || C.paper, r: 22 * U, amp: 0.8 * U, shadow: true, grain: 0.12, seed });
+// ---- card styles ----
+let CARD_STYLE = 'tape'; // cream crayon paper with crayon tape
+// colouring-in: back-and-forth crayon strokes clipped to the card, like her buttons
+function scribbleFill(x, cx, cy, w, h, cols, ang, gap, wd, alpha, seed) {
+  const R0 = mulberry(seed), r = (a, b) => a + R0() * (b - a), ca = Math.cos(ang), sa = Math.sin(ang), Rr = Math.hypot(w, h) / 2 + 10;
+  x.save(); x.lineCap = x.lineJoin = 'round';
+  for (let d = -Rr; d < Rr; d += gap * r(0.7, 1.2)) {
+    x.strokeStyle = cols[(R0() * cols.length) | 0]; x.globalAlpha = alpha * r(0.6, 1); x.lineWidth = wd * r(0.7, 1.25);
+    const px = cx - sa * d, py = cy + ca * d, L = Rr * 1.1;
+    x.beginPath(); x.moveTo(px - ca * L, py - sa * L);
+    for (let k = -L; k <= L; k += L / 3) x.lineTo(px + ca * k + r(-3, 3), py + sa * k + r(-3, 3));
+    x.stroke();
+  }
+  x.restore();
+}
+function crayonCard(w, h, seed, cols, alpha) {
+  const pad = 10 * U, [c, x] = hiCanvas(w + pad * 2, h + pad * 2), cx = c.cssW / 2, cy = c.cssH / 2;
+  const pts = wobblyRR(cx, cy, w, h, 24 * U, 1.6 * U, seed);
+  x.save(); x.translate(0, 4 * U); x.globalAlpha = 0.18; x.fillStyle = C.navy; tracePts(x, pts); x.fill(); x.restore();
+  const [f, fx] = hiCanvas(c.cssW, c.cssH);
+  fx.fillStyle = cols[0]; tracePts(fx, pts); fx.fill();
+  fx.save(); tracePts(fx, pts); fx.clip();
+  scribbleFill(fx, cx, cy, w, h, cols, -1.0, 7 * U, 9 * U, 0.85, seed + 1);
+  scribbleFill(fx, cx, cy, w, h, ['#ffffff'], -1.0, 22 * U, 3 * U, 0.35, seed + 2);
+  fx.restore();
+  crayonize(fx, f.width, f.height, 0.38);
+  x.globalAlpha = alpha == null ? 1 : alpha; x.drawImage(f, 0, 0, c.cssW, c.cssH);
+  return c;
+}
+function cloudCard(w, h, seed, alpha) { // her blue crayon cloud, blown up into a panel
+  const img = IMG.cloud_blue, pad = 14 * U, [c, x] = hiCanvas(w * 1.16 + pad * 2, h * 1.22 + pad * 2);
+  x.shadowColor = 'rgba(28,34,100,0.2)'; x.shadowBlur = 10 * U; x.shadowOffsetY = 5 * U;
+  x.globalAlpha = alpha == null ? 1 : alpha;
+  x.drawImage(img, pad, pad, c.cssW - pad * 2, c.cssH - pad * 2);
+  return c;
+}
+function tapedCard(w, h, seed, alpha) { // pale crayon paper with two strips of crayon tape
+  const base = crayonCard(w, h, seed, ['#fdf6e4', '#fbefd2', '#fff8ea'], alpha);
+  const [c, x] = hiCanvas(base.cssW, base.cssH);
+  x.drawImage(base, 0, 0, base.cssW, base.cssH);
+  [[0.16, -0.5, '#f7a8cf'], [0.84, 0.45, '#f6e27a']].forEach(([fxp, rot, col], i) => {
+    const tw = Math.min(90 * U, w * 0.3), th = 26 * U, [t, tx] = hiCanvas(tw, th);
+    tx.fillStyle = col; tx.fillRect(0, 0, tw, th);
+    scribbleFill(tx, tw / 2, th / 2, tw, th, [col, '#ffffff'], -1.0, 5 * U, 5 * U, 0.5, seed + 9 + i);
+    crayonize(tx, t.width, t.height, 0.4);
+    x.save(); x.globalAlpha = 0.85 * (alpha == null ? 1 : alpha); x.translate(10 * U + w * fxp, 10 * U + 4 * U); x.rotate(rot);
+    x.drawImage(t, -tw / 2, -th / 2, tw, th); x.restore();
+  });
+  return c;
+}
+function flatCard(w, h, seed, fillCol, faded) {
+  const a = faded ? 0.55 : 1;
+  if (CARD_STYLE === 'cloud') return cloudCard(w, h, seed, a);
+  if (CARD_STYLE === 'tape') return tapedCard(w, h, seed, a);
+  return crayonCard(w, h, seed, ['#e7e1fb', '#ddd5f8', '#efeafd', '#d6e6fb'], a); // pale lilac-blue crayon
+}
 const paperCard = (w, h, seed) => flatCard(w, h, seed);
 function textPill(label, w, h, fill, hatchC, seed, color) {
   return ui('tp' + label + fill, () => {
@@ -1055,7 +1109,7 @@ function drawTitle() {
   drawSprite(IMG.logo, L.logo.x, L.logo.y + Math.sin(t * 1.6) * 4 * U, L.logo.s, false, Math.sin(t * 1.1) * 0.02);
   L.cards.forEach((r, i) => {
     const sel = i === charIdx, ch = CHARS[i];
-    const card = ui('card' + i + sel, () => flatCard(r.w, r.h, 20 + i, sel ? C.paper : 'rgba(255,252,243,0.5)'));
+    const card = ui('card' + i + sel, () => flatCard(r.w, r.h, 20 + i, null, !sel));
     const lift = sel ? Math.sin(t * 2.4) * 3 * U - 3 * U : 0;
     drawUI(card, r.x, r.y + lift, 1, sel ? 1 : 0.85);
     const im = ch.frames[(t * 3 | 0) % ch.frames.length], s = (r.h * 0.8) / im.height;
@@ -1197,6 +1251,7 @@ function frame(ts) {
   update(dt); draw();
 }
 window.__textSheet = () => { const L = ['TO THE MOON! BEST 420', 'PAUSED RESUME MENU', 'FREE FLY DAILY SHARE', 'NEW BEST! TODAY 1234', 'TIME 1:23 +5 x3 +300', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'COPIED! SHARE NOT AVAILABLE HERE', "WHAT'S UP? A&B - 5.0"]; const c = canvas(1000, L.length * 70), x = c.getContext('2d'); x.fillStyle = '#fffcf3'; x.fillRect(0, 0, 1000, c.height); L.forEach((s, i) => { const g = crayonText(s, 40, C.ink); x.drawImage(g, 10, i * 70, g.cssW, g.cssH); }); return c.toDataURL(); };
+window.__setCardStyle = st => { CARD_STYLE = st; UI = {}; bakeStatic(); };
 window.__game = { get state() { return state; }, get meters() { return meters(); }, get score() { return score(); }, get combo() { return combo; },
   get ghost() { return !!ghost; }, setMode: m => { mode = m; }, start: () => startGame(), pause: () => pauseGame(),
   setCam: v => { cam = v * U * 10; nextWy = cam + H; while (bannerIdx < BANNERS.length && BANNERS[bannerIdx][0] < v - 5) bannerIdx++; } };
