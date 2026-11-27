@@ -28,6 +28,9 @@ const SRC = /*SPRITES*/;
 (() => {
 'use strict';
 const DEBUG = /[?&]debug/.test(location.search);
+// ?test: can't die, tap the height bar to jump, nothing is saved
+const TEST = /[?&]test/.test(location.search) || location.hash === '#test';
+let hitBlink = 0;
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
 let W = 360, H = 640, U = 1, DPR = 1, VW = 360, OX = 0;
@@ -764,6 +767,10 @@ cv.addEventListener('pointerdown', e => {
   if (state === 'pause') return pauseTap(p);
   if (state === 'play') {
     if (inR(p, pauseBtn(), 6 * U)) return pauseGame();
+    if (TEST && p.x > W - 44 * U && p.y > H * 0.18 && p.y < H * 0.84) { // jump to the tapped height
+      const top = H * 0.22, bot = H * 0.8, m = clamp((bot - p.y) / (bot - top), 0, 0.99) * TOPM;
+      cam = m * 10 * U; nextRowM = m + 8; obs = []; sTick(700); return;
+    }
     drag = { id: e.pointerId, px: p.x, sx: player.tx };
     try { cv.setPointerCapture(e.pointerId); } catch (_) {}
   }
@@ -821,7 +828,7 @@ function startGame() { sTick(780); reset(); state = 'play'; }
 function update(dt) {
   if (state === 'pause') return;
   t += dt;
-  shakeT = Math.max(0, shakeT - dt); flashT = Math.max(0, flashT - dt);
+  shakeT = Math.max(0, shakeT - dt); flashT = Math.max(0, flashT - dt); hitBlink = Math.max(0, hitBlink - dt);
   if (state === 'play') {
     playT += dt;
     climb = (95 + Math.min(playT * 2.4, 160)) * U;
@@ -940,7 +947,7 @@ function collide() {
     const B = obstacleCircles(o, sy);
     if (!B.length) continue;
     const g = gapBetween(P, B);
-    if (g < 0) { die(); return; }
+    if (g < 0) { if (TEST) { if (hitBlink <= 0) { hitBlink = 0.6; shakeT = 0.15; sTick(160, 0.06); } continue; } die(); return; }
     // a close shave: within a finger's width but no touch
     const key = o.type === 'storm' ? o.strikeN : 1;
     if (g < 15 * U && o.near !== key) { o.near = key; nearMiss(o, B); }
@@ -964,6 +971,7 @@ function startLanding() {
   finishRun();
 }
 function finishRun() {
+  if (TEST) { resultH = meters(); resultScore = score(); resultT = playT; newBest = false; return; }
   resultH = meters(); resultScore = score(); resultT = playT;
   if (resultScore > best) { best = resultScore; newBest = true; store.set(bestKey(), best); }
   // keep the better run as the ghost: reaching the moon beats not; faster moon beats slower; otherwise higher wins
@@ -1028,7 +1036,7 @@ function drawPlayer() {
     const rot = state === 'play' ? clamp(p.vx * 0.0006 / U, -0.22, 0.22) + (ch.sway ? Math.sin(t * 2.2) * 0.05 : 0) : Math.sin(t * 2) * 0.04;
     ctx.save();
     ctx.translate(p.x, p.y); ctx.rotate(-rot); ctx.translate(-p.x, -p.y);
-    drawSprite(f, p.x, p.y + Math.sin(t * 2.6) * 3 * U, p.s);
+    drawSprite(f, p.x, p.y + Math.sin(t * 2.6) * 3 * U, p.s, false, 0, hitBlink > 0 && (t * 16 | 0) % 2 ? 0.35 : 1);
     ctx.restore();
   } else if (state === 'fall' || (state === 'over' && !won)) {
     const f = ch.fall[(t * 6 | 0) % ch.fall.length];
@@ -1243,6 +1251,7 @@ function draw() {
   if (state === 'play' || state === 'land') drawHUD();
   if (state === 'pause') { drawHUD(); drawPause(); }
   if (state === 'over') drawOver();
+  if (TEST) drawUI(label('TEST', TXT(), C.pink, '#fffaf2'), 36 * U, H - 26 * U);
   drawDebug();
 }
 
