@@ -445,7 +445,7 @@ function resize() {
 }
 // keep everything in place when the phone is rotated mid-game
 function rescaleWorld(k) {
-  cam *= k; nextWy *= k; nextDeco *= k; climb *= k;
+  cam *= k; nextDeco *= k; climb *= k;
   for (const o of obs) { for (const f of ['x', 'wy', 's', 'vx', 'vy', 'bob', 'boltDx']) if (typeof o[f] === 'number') o[f] *= k; }
   for (const d of decos) { d.x *= k; d.wy *= k; d.s *= k; d.drift *= k; }
   for (const f of fx) { f.x *= k; f.y *= k; f.s *= k; f.vy *= k; }
@@ -501,7 +501,11 @@ let RNG = Math.random;
 const srnd = (a, b) => a + RNG() * (b - a);
 const spick = a => a[(RNG() * a.length) | 0];
 let player = null, obs = [], decos = [], fx = [], parts = [], winds = [], stars = [];
-let nextWy = 0, nextDeco = 0, lastMeter = 0, windAcc = 0;
+// rows are planned by the height at which they reach the kid (in metres), so zones match the
+// kid's real height and DAILY is the same course on every screen size
+let nextRowM = 0, nextDeco = 0, lastMeter = 0, windAcc = 0;
+const kidOff = () => H - H * 0.64; // kid's height above the bottom of the screen
+const rowWy = m => m * 10 * U + kidOff();
 let fallT = 0, overT = 0, newBest = false, shakeT = 0, flashT = 0, banner = null, bannerIdx = 0;
 const BANNERS = []; // no in-game hint banners
 const ZONES = [[15, 'bird_w1'], [200, 'cloud_dark'], [620, 'ball']];
@@ -520,7 +524,7 @@ function reset() {
   cam = 0; playT = 0; climb = 0; obs = []; fx = []; parts = []; winds = [];
   const ch = CHARS[charIdx];
   player = { x: W / 2, tx: W / 2, y: H * 0.64, vx: 0, ch, s: charScale(ch) };
-  nextWy = H + 160 * U; lastMeter = 0; newBest = false; shakeT = 0; flashT = 0; banner = null; bannerIdx = 0;
+  nextRowM = 22; lastMeter = 0; newBest = false; shakeT = 0; flashT = 0; banner = null; bannerIdx = 0;
   bonus = 0; combo = 0; lastNear = -9; floats = []; won = false; landT = 0; rec = []; toast = null;
   RNG = mode === 'daily' ? mulberry(DAY_SEED) : Math.random;
   best = store.get(bestKey(), 0) | 0;
@@ -529,8 +533,8 @@ function reset() {
 }
 
 /* ---------- spawning ---------- */
-function spawnRow(wy) {
-  const m = wy / U / 10, opts = [];
+function spawnRow(wy, m) {
+  const opts = [];
   if (m > MOON_M - 110) return; // clear sky just under the moon
   if (m < 180) opts.push(['branch', m < 60 ? 6 : 3]);
   if (m < 120 && m > 30) opts.push(['branch2', 2]);
@@ -541,6 +545,7 @@ function spawnRow(wy) {
   let tot = 0; for (const o of opts) tot += o[1];
   let r = RNG() * tot, kind = opts[0][0];
   for (const o of opts) { if ((r -= o[1]) < 0) { kind = o[0]; break; } }
+  if (DEBUG) (window.__rows = window.__rows || []).push([Math.round(m * 10) / 10, kind]);
   if (kind === 'branch') addBranch(wy, RNG() < 0.5 ? 'L' : 'R', srnd(0.36, 0.6));
   else if (kind === 'branch2') { const a = srnd(0.24, 0.34); addBranch(wy, 'L', a); addBranch(wy + srnd(-20, 20) * U, 'R', 0.6 - a + srnd(-0.04, 0.02)); }
   else if (kind === 'bird_w' || kind === 'bird_b') addBird(wy, kind);
@@ -826,9 +831,9 @@ function update(dt) {
     const prevX = player.x, maxStep = 620 * U * dt;
     player.x += clamp((player.tx - player.x) * Math.min(1, dt * 12), -maxStep, maxStep);
     player.vx = (player.x - prevX) / Math.max(dt, 1e-4);
-    while (nextWy < cam + H + 140 * U) {
-      spawnRow(nextWy);
-      nextWy += srnd(150, 235) * U * Math.max(0.62, 1 - (nextWy / U / 10) / 1800);
+    while (rowWy(nextRowM) < cam + H + 140 * U) {
+      spawnRow(rowWy(nextRowM), nextRowM);
+      nextRowM += srnd(15, 23.5) * Math.max(0.62, 1 - nextRowM / 1800);
     }
     const mm = meters();
     if (Math.floor(mm / 100) > Math.floor(lastMeter / 100)) sTick(880 + Math.min(mm, 2000) / 5, 0.05);
@@ -927,6 +932,7 @@ function gapBetween(A, B) {
   return g;
 }
 function collide() {
+  if (DEBUG && window.__god) return;
   const P = playerCircles(), ph = player.ch.frames[0].height * player.s;
   for (const o of obs) {
     const sy = H - (o.wy - cam);
@@ -1254,7 +1260,7 @@ window.__textSheet = () => { const L = ['TO THE MOON! BEST 420', 'PAUSED RESUME 
 window.__setCardStyle = st => { CARD_STYLE = st; UI = {}; bakeStatic(); };
 window.__game = { get state() { return state; }, get meters() { return meters(); }, get score() { return score(); }, get combo() { return combo; },
   get ghost() { return !!ghost; }, setMode: m => { mode = m; }, start: () => startGame(), pause: () => pauseGame(),
-  setCam: v => { cam = v * U * 10; nextWy = cam + H; while (bannerIdx < BANNERS.length && BANNERS[bannerIdx][0] < v - 5) bannerIdx++; } };
+  setCam: v => { cam = v * U * 10; nextRowM = v + 8; while (bannerIdx < BANNERS.length && BANNERS[bannerIdx][0] < v - 5) bannerIdx++; } };
 
 load().then(fontsReady).then(() => {
   prepare(); resize();
