@@ -652,7 +652,9 @@ function herCard(w, h, tint, seed, fillCol) {
   x.drawImage(f, 0, 0, c.cssW, c.cssH);
   return c;
 }
-const paperCard = (w, h, seed) => herCard(w, h, null, seed);
+// flat paper card: one soft crayon fill, rounded, no border or hatching
+const flatCard = (w, h, seed, fillCol) => crayonShape(w, h, { fill: fillCol || C.paper, r: 22 * U, amp: 0.8 * U, shadow: true, grain: 0.12, seed });
+const paperCard = (w, h, seed) => flatCard(w, h, seed);
 function textPill(label, w, h, fill, hatchC, seed, color) {
   return ui('tp' + label + fill, () => {
     const tx = crayonText(label, TXT(), color || '#fffaf2', { grain: 0.25 });
@@ -1053,7 +1055,7 @@ function drawTitle() {
   drawSprite(IMG.logo, L.logo.x, L.logo.y + Math.sin(t * 1.6) * 4 * U, L.logo.s, false, Math.sin(t * 1.1) * 0.02);
   L.cards.forEach((r, i) => {
     const sel = i === charIdx, ch = CHARS[i];
-    const card = ui('card' + i + sel, () => herCard(r.w, r.h, sel ? C.pink : '#a3acd8', 20 + i, sel ? C.paper : 'rgba(255,252,243,0.62)'));
+    const card = ui('card' + i + sel, () => flatCard(r.w, r.h, 20 + i, sel ? C.paper : 'rgba(255,252,243,0.5)'));
     const lift = sel ? Math.sin(t * 2.4) * 3 * U - 3 * U : 0;
     drawUI(card, r.x, r.y + lift, 1, sel ? 1 : 0.85);
     const im = ch.frames[(t * 3 | 0) % ch.frames.length], s = (r.h * 0.8) / im.height;
