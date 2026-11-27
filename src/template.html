@@ -21,7 +21,7 @@
 </style>
 </head>
 <body>
-<div id="loading">blowing up balloons…</div>
+<div id="loading"><img src="/*LOADINGIMG*/" alt="loading" style="width:min(70vw,300px);opacity:.85"></div>
 <canvas id="c"></canvas>
 <script>
 const SRC = /*SPRITES*/;
@@ -190,7 +190,61 @@ function crayonShape(w, h, o) {
   }
   return c;
 }
+/* Lily's hand-drawn letters. Each glyph is a crayon image; strings are laid out
+   on a common baseline and recoloured, so the crayon texture stays. */
+let GLYPH = null;
+const GLYPH_FILES = { '!': 'excl', '?': 'q', ':': 'colon', '+': 'plus', 'x': 'times', '.': 'dot', "'": 'apos', '-': 'dash', '&': 'amp' };
+function trimCanvas(img) {
+  const c = canvas(img.width, img.height), x = c.getContext('2d'); x.drawImage(img, 0, 0);
+  const d = x.getImageData(0, 0, c.width, c.height).data;
+  let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
+  for (let y = 0; y < c.height; y++) for (let xx = 0; xx < c.width; xx++) if (d[(y * c.width + xx) * 4 + 3] > 12) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < x0) return c;
+  const o = canvas(x1 - x0 + 1, y1 - y0 + 1); o.getContext('2d').drawImage(c, -x0, -y0); return o;
+}
+function buildGlyphs() {
+  GLYPH = {};
+  for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') if (IMG['g_' + ch]) GLYPH[ch] = { img: IMG['g_' + ch], kind: 'cap' };
+  for (const [ch, n] of Object.entries(GLYPH_FILES)) if (IMG['g_' + n]) GLYPH[ch] = { img: IMG['g_' + n], kind: { ':': 'cap', '!': 'cap', '?': 'cap', '&': 'cap', '+': 'mid', 'x': 'midsmall', '.': 'dot', "'": 'top', '-': 'mid' }[ch] };
+  for (let i = 0; i <= 9; i++) GLYPH[String(i)] = { img: trimCanvas(IMG['d' + i]), kind: 'cap' };
+  GLYPH['M2'] = null;
+}
+const CAPH = 62; // typical letter height in Lily's sheet (px)
+function glyphText(str, size, color, o) {
+  const cap = size * 0.72, gap = cap * 0.07, sp = cap * 0.42, pad = cap * 0.35;
+  const items = []; let w = 0;
+  for (const ch of str) {
+    if (ch === ' ') { w += sp; continue; }
+    const g = GLYPH[ch]; if (!g) return null;
+    const ih = g.img.height, iw = g.img.width;
+    let h;
+    if (g.kind === 'cap') h = cap * (ih + (CAPH - ih) * 0.6) / CAPH; // even out the hand-drawn heights a little
+    else if (g.kind === 'midsmall') h = cap * 0.62;
+    else h = cap * ih / CAPH;
+    const gw = iw * h / ih;
+    items.push({ g, x: w, w: gw, h }); w += gw + gap;
+  }
+  w -= gap;
+  const [c, x] = hiCanvas(Math.max(1, w) + pad * 2, cap * 1.5 + pad * 2);
+  const base = pad + cap * 1.2;
+  const [L, lx] = hiCanvas(c.cssW, c.cssH);
+  for (const it of items) {
+    const k = it.g.kind;
+    const y = k === 'cap' || k === 'dot' ? base - it.h : k === 'top' ? base - cap : base - cap / 2 - it.h / 2;
+    lx.drawImage(it.g.img, pad + it.x, y, it.w, it.h);
+  }
+  lx.globalCompositeOperation = 'source-atop'; lx.fillStyle = color; lx.fillRect(0, 0, c.cssW, c.cssH);
+  if (o && o.outline) {
+    const [Ol, ox] = hiCanvas(c.cssW, c.cssH), r = cap * 0.11;
+    for (let i = 0; i < 12; i++) { const a = i / 12 * 6.283; ox.drawImage(L, Math.cos(a) * r, Math.sin(a) * r, c.cssW, c.cssH); }
+    ox.globalCompositeOperation = 'source-atop'; ox.fillStyle = o.outline; ox.fillRect(0, 0, c.cssW, c.cssH);
+    x.drawImage(Ol, 0, 0, c.cssW, c.cssH);
+  }
+  x.drawImage(L, 0, 0, c.cssW, c.cssH);
+  return c;
+}
 function crayonText(str, size, color, o = {}) {
+  if (GLYPH) { const g = glyphText(str, size, color, o); if (g) return g; }
   const meas = canvas(4, 4).getContext('2d');
   meas.font = `${size}px ${FONT}`;
   const tw = meas.measureText(str).width, pad = size * 0.4;
@@ -265,6 +319,7 @@ function circlesFor(img, cell, thresh) {
 let HIT = {}, CHARS = [];
 function prepare() {
   GRAIN = makeGrain(); PAPER = makePaper(); VIGNETTE = makeVignette();
+  buildGlyphs();
   const b = IMG.balloons3, g = IMG.girl;
   const gc = canvas(b.width, 150 + g.height), gx = gc.getContext('2d');
   gx.drawImage(b, 0, 0); gx.drawImage(g, 103 - g.width / 2, 146);
@@ -278,6 +333,7 @@ function prepare() {
   for (let i = 1; i <= 5; i++) HIT['branch' + i] = circlesFor(IMG['branch' + i], 14, 0.28);
 
   const shade = 'rgba(28,34,100,0.26)';
+  IMG.title_moon._sh = bakeShadow(bakeShadow(IMG.title_moon, 3, 0, 'rgba(70,60,140,0.9)'), 10, 4, 'rgba(40,40,100,0.35)'); // yellow title needs an edge on white paper
   ['kid1', 'kid2', 'girlFull', 'kid_balloons', 'balloons3', 'fall1', 'fall2', 'girl', 'bird_b1', 'bird_b2', 'bird_w1', 'bird_w2', 'poop', 'ball',
    'branch1', 'branch2', 'branch3', 'branch4', 'branch5', 'logo', 'btn_start', 'btn_restart', 'gameover']
     .forEach(n => { IMG[n]._sh = bakeShadow(IMG[n], 12, 7, shade); });
@@ -300,18 +356,28 @@ let UI = {};
 function ui(key, make) { return UI[key] || (UI[key] = make()); }
 function bakeStatic() {
   UI = {};
-  UI.star = crayonStar(14 * U, '#fff8d8');
-  UI.starBig = crayonStar(26 * U, '#ffe86e');
+  const own = (img, size) => { const [c, x] = hiCanvas(size, size), k = size / Math.max(img.width, img.height); x.drawImage(img, (size - img.width * k) / 2, (size - img.height * k) / 2, img.width * k, img.height * k); return c; };
+  UI.star = own(IMG.star_small, 12 * U);
+  UI.starBig = own(IMG.star_big, 30 * U);
   UI.wind = crayonLine(46 * U, 2.4 * U, 'rgba(255,255,255,0.9)');
-  UI.sparkle = crayonStar(18 * U, '#ffd84a');
+  UI.sparkle = own(IMG.star_small, 18 * U);
   UI.moon = makeMoon(MOON_R());
   UI.moonIcon = makeMoon(11 * U);
   UI.dots = [];
-  C.balloon.forEach((col, i) => { UI.dots.push(crayonDot(4 * U, col, i * 13 + 1)); UI.dots.push(crayonDot(6 * U, col, i * 13 + 2)); });
+  ['blue', 'orange', 'pink', 'yellow'].forEach(n => { UI.dots.push(own(IMG['dot_' + n], 9 * U)); UI.dots.push(own(IMG['dot_' + n], 13 * U)); });
 }
 
 const MOON_R = () => 118 * U;
-function makeMoon(r) { // crayon moon: scribbled fill, soft rim, a few craters, faint glow
+function makeMoon(r) { // Lily's moon with a faint glow behind it
+  const pad = r * 0.45, [c, x] = hiCanvas(r * 2 + pad * 2, r * 2 + pad * 2), m = c.cssW / 2;
+  const g = x.createRadialGradient(m, m, r * 0.9, m, m, r + pad);
+  g.addColorStop(0, 'rgba(255,240,170,0.45)'); g.addColorStop(1, 'rgba(255,240,170,0)');
+  x.fillStyle = g; x.fillRect(0, 0, c.cssW, c.cssH);
+  const img = IMG.moon, k = (r * 2) / Math.max(img.width, img.height);
+  x.drawImage(img, m - img.width * k / 2, m - img.height * k / 2, img.width * k, img.height * k);
+  return c;
+}
+function makeMoonProcedural(r) {
   const pad = r * 0.45, [c, x] = hiCanvas(r * 2 + pad * 2, r * 2 + pad * 2), m = c.cssW / 2;
   const g = x.createRadialGradient(m, m, r * 0.9, m, m, r + pad);
   g.addColorStop(0, 'rgba(255,244,190,0.45)'); g.addColorStop(1, 'rgba(255,244,190,0)');
@@ -549,23 +615,61 @@ function pauseLayout() {
 const pauseBtn = () => R(32 * U, 44 * U, 42 * U, 42 * U);
 
 /* baked UI pieces */
-const paperCard = (w, h, seed) => crayonShape(w, h, { fill: C.paper, hatch: C.paperHatch, hatchA: 0.6, gap: 6 * U, stroke: '#8592cf', strokeW: 3 * U, r: 22 * U, amp: 2 * U, shadow: true, grain: 0.18, seed });
-const pill = (w, h, fill, hatchC, seed) => crayonShape(w, h, { fill, hatch: hatchC, hatchA: 0.5, gap: 5 * U, r: h / 2, amp: 1.4 * U, shadow: true, grain: 0.32, seed });
+// Lily's blank crayon pill, stretched only in the middle so the round ends keep their shape
+function herPill(kind, w, h) {
+  const img = IMG['pill_' + kind], s = h / img.height, capW = Math.min(img.height * 0.55, img.width * 0.3);
+  const pad = 6 * U, [c, x] = hiCanvas(w + pad * 2, h + pad * 2);
+  x.shadowColor = 'rgba(28,34,100,0.18)'; x.shadowBlur = 6 * U; x.shadowOffsetY = 3 * U;
+  const dc = capW * s;
+  if (w <= dc * 2.05) x.drawImage(img, pad, pad, w, h);
+  else {
+    x.drawImage(img, 0, 0, capW, img.height, pad, pad, dc, h);
+    x.drawImage(img, capW, 0, img.width - capW * 2, img.height, pad + dc - 0.5, pad, w - dc * 2 + 1, h);
+    x.drawImage(img, img.width - capW, 0, capW, img.height, pad + w - dc, pad, dc, h);
+  }
+  return c;
+}
+const pillKind = fill => fill === C.purple ? 'purple' : fill === C.steel ? 'steel' : fill === C.pink ? 'pink' : 'cream';
+const pill = (w, h, fill) => herPill(pillKind(fill), w, h);
+// Lily's wavy card frame, nine-sliced so the line keeps its thickness; paper fill behind it
+function herCard(w, h, tint, seed, fillCol) {
+  const img = IMG.card, cs = 74, dc = Math.min(w, h) * 0.2, k = dc / cs;
+  const pad = 8 * U, [c, x] = hiCanvas(w + pad * 2, h + pad * 2);
+  const inner = crayonShape(w - 22 * k, h - 22 * k, { fill: fillCol || C.paper, hatch: C.paperHatch, hatchA: 0.55, gap: 6 * U, r: dc * 0.55, amp: 1.2 * U, shadow: true, grain: 0.16, seed });
+  x.drawImage(inner, (c.cssW - inner.cssW) / 2, (c.cssH - inner.cssH) / 2, inner.cssW, inner.cssH);
+  const [f, fx] = hiCanvas(c.cssW, c.cssH);
+  const sw = img.width, sh = img.height, X = [0, cs, sw - cs, sw], Y = [0, cs, sh - cs, sh];
+  const DX = [pad, pad + dc, pad + w - dc, pad + w], DY = [pad, pad + dc, pad + h - dc, pad + h];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    if (i === 1 && j === 1) continue;
+    fx.drawImage(img, X[i], Y[j], X[i + 1] - X[i], Y[j + 1] - Y[j], DX[i], DY[j], DX[i + 1] - DX[i] + 0.5, DY[j + 1] - DY[j] + 0.5);
+  }
+  if (tint) { fx.globalCompositeOperation = 'source-atop'; fx.fillStyle = tint; fx.fillRect(0, 0, c.cssW, c.cssH); }
+  x.drawImage(f, 0, 0, c.cssW, c.cssH);
+  return c;
+}
+const paperCard = (w, h, seed) => herCard(w, h, null, seed);
 function textPill(label, w, h, fill, hatchC, seed, color) {
   return ui('tp' + label + fill, () => {
-    const p = pill(w, h, fill, hatchC, seed), tx = crayonText(label, h * 0.5, color || '#fffaf2', { grain: 0.25 });
+    const p = pill(w, h, fill, hatchC, seed), tx = crayonText(label, h * 0.6, color || '#fffaf2', { grain: 0.25 });
     const [c, x] = hiCanvas(p.cssW, p.cssH);
     x.drawImage(p, 0, 0, p.cssW, p.cssH);
-    x.drawImage(tx, (p.cssW - tx.cssW) / 2, (p.cssH - tx.cssH) / 2 - 2 * U, tx.cssW, tx.cssH);
+    x.drawImage(tx, (p.cssW - tx.cssW) / 2, (p.cssH - tx.cssH) / 2, tx.cssW, tx.cssH);
     return c;
   });
 }
 function iconBtn(kind) {
   return ui('ib' + kind, () => {
-    const s = 40 * U, base = crayonShape(s, s, { fill: 'rgba(255,252,243,0.92)', hatch: C.paperHatch, hatchA: 0.6, gap: 5 * U, stroke: C.lilac, strokeW: 2.6 * U, r: s / 2, amp: 1.2 * U, shadow: true, grain: 0.2, seed: kind.length * 5 });
+    const s = 40 * U, base = crayonShape(s, s, { fill: 'rgba(255,252,243,0.92)', hatch: C.paperHatch, hatchA: 0.6, gap: 5 * U, r: s / 2, amp: 1.2 * U, shadow: true, grain: 0.2, seed: kind.length * 5 });
     const [c, x] = hiCanvas(base.cssW, base.cssH);
     x.drawImage(base, 0, 0, base.cssW, base.cssH);
     const m = c.cssW / 2, k = s / 40;
+    const own = IMG['ic_' + kind];
+    if (own) { // Lily's own symbol
+      const sc = (s * 0.58) / Math.max(own.width, own.height);
+      x.drawImage(own, m - own.width * sc / 2, m - own.height * sc / 2, own.width * sc, own.height * sc);
+      return c;
+    }
     x.strokeStyle = x.fillStyle = C.purple; x.lineCap = x.lineJoin = 'round'; x.lineWidth = 3.2 * k;
     if (kind === 'pause') { x.beginPath(); x.moveTo(m - 5 * k, m - 8 * k); x.lineTo(m - 5 * k, m + 8 * k); x.moveTo(m + 5 * k, m - 8 * k); x.lineTo(m + 5 * k, m + 8 * k); x.stroke(); }
     else {
@@ -943,8 +1047,7 @@ function drawTitle() {
   drawSprite(IMG.logo, L.logo.x, L.logo.y + Math.sin(t * 1.6) * 4 * U, L.logo.s, false, Math.sin(t * 1.1) * 0.02);
   L.cards.forEach((r, i) => {
     const sel = i === charIdx, ch = CHARS[i];
-    const card = ui('card' + i + sel, () => crayonShape(r.w, r.h, { fill: sel ? C.paper : 'rgba(255,252,243,0.62)', hatch: sel ? '#ffd8ea' : C.paperHatch, hatchA: 0.6, gap: 6 * U,
-      stroke: sel ? C.pink : '#a3acd8', strokeW: (sel ? 3.6 : 2.4) * U, r: 20 * U, amp: 1.8 * U, shadow: sel, grain: 0.2, seed: 20 + i }));
+    const card = ui('card' + i + sel, () => herCard(r.w, r.h, sel ? C.pink : '#a3acd8', 20 + i, sel ? C.paper : 'rgba(255,252,243,0.62)'));
     const lift = sel ? Math.sin(t * 2.4) * 3 * U - 3 * U : 0;
     drawUI(card, r.x, r.y + lift, 1, sel ? 1 : 0.85);
     const im = ch.frames[(t * 3 | 0) % ch.frames.length], s = (r.h * 0.8) / im.height;
@@ -966,7 +1069,7 @@ function drawTitle() {
   drawUI(iconBtn(muted ? 'mute' : 'sound'), L.sound.x, L.sound.y);
 }
 function drawHUD() {
-  const sc = state === 'land' ? resultScore : score(), nw = numberWidth(sc, 30 * U, false), w = nw + 64 * U, y = 44 * U;
+  const sc = state === 'land' ? resultScore : score(), nw = numberWidth(sc, 30 * U, false), w = nw + 76 * U, y = 44 * U;
   const p = ui('hud' + String(sc).length, () => pill(w, 46 * U, 'rgba(255,252,243,0.9)', C.paperHatch, 41));
   drawUI(p, W / 2, y);
   drawUI(UI.sparkle, W / 2 - nw / 2 - 12 * U, y, 1.15);
@@ -1013,8 +1116,8 @@ function drawOver() {
   const cy = L.card.y + (1 - ease) * 40 * U, top = cy - L.card.h / 2, ch = L.card.h;
   drawUI(ui('overcard', () => paperCard(L.card.w, ch, 71)), L.card.x, cy, 1, a);
   if (won) {
-    const tl = label('TO THE MOON!', 40 * U, C.pink), fit = Math.min(1, (L.card.w * 0.8) / tl.cssW, (ch * 0.2) / tl.cssH);
-    drawUI(tl, W / 2, top + ch * 0.16, fit * (1 + Math.sin(t * 3) * 0.02), a);
+    const ti = IMG.title_moon, fit = Math.min((L.card.w * 0.84) / ti.width, (ch * 0.2) / ti.height);
+    drawSprite(ti, W / 2, top + ch * 0.17, fit * (1 + Math.sin(t * 3) * 0.02), false, Math.sin(t * 1.5) * 0.02, a);
   } else {
     const go = IMG.gameover, gs = Math.min((W * 0.46) / go.width, (ch * 0.26) / go.height);
     drawSprite(go, W / 2, top + ch * 0.17, gs, false, Math.sin(t * 1.5) * 0.03, a);
