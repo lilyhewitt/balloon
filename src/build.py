@@ -32,4 +32,9 @@ t = open(os.path.join(HERE, 'template.html')).read()
 t = t.replace('/*SPRITES*/', json.dumps(src)).replace('/*LOADINGIMG*/', word_png('BLOWING UP BALLOONS...'))
 out = os.path.join(HERE, '..', 'index.html')
 open(out, 'w').write(t)
-print(os.path.getsize(out))
+# offline cache script, versioned by the game's content so phones pick up each new build
+import hashlib
+ver = hashlib.sha1(t.encode()).hexdigest()[:10]
+sw = open(os.path.join(HERE, 'sw.template.js')).read().replace('/*VERSION*/', ver)
+open(os.path.join(HERE, '..', 'sw.js'), 'w').write(sw)
+print(os.path.getsize(out), 'sw', ver)

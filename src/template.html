@@ -10,9 +10,6 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="Balloon">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Gochi+Hand&display=block" rel="stylesheet">
 <style>
   html,body{margin:0;height:100%;background:#1a1640;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   body{display:flex;align-items:center;justify-content:center}
@@ -30,7 +27,7 @@ const SRC = /*SPRITES*/;
 const DEBUG = /[?&]debug/.test(location.search);
 // ?test: can't die, tap the height bar to jump, nothing is saved
 const TEST = /[?&]test/.test(location.search) || location.hash === '#test';
-let hitBlink = 0;
+let hitBlink = 0, invuln = 0, revived = false, hintT = -1;
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
 let W = 360, H = 640, U = 1, DPR = 1, VW = 360, OX = 0;
@@ -404,34 +401,140 @@ const store = {
   set(k, v) { try { localStorage.setItem('balloon_' + k, JSON.stringify(v)); } catch (e) {} },
 };
 
-/* ---------- sound (ambient: never interrupts other audio) ---------- */
-let AC = null, muted = !!store.get('mute', false);
+/* ---------- sound (ambient: mixes with whatever else is playing, never interrupts it) ---------- */
+let AC = null, OUT = null, muted = !!store.get('mute', false);
 function initAudio() {
   try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) {}
   if (muted) return;
-  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
-  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; }
+  if (AC) { if (AC.state === 'suspended') AC.resume(); startMusic(); return; }
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; return; }
+  OUT = AC.createGain(); OUT.gain.value = 1; OUT.connect(AC.destination);
+  startMusic(); startWind();
 }
+function setMuted(m) {
+  muted = m; store.set('mute', m);
+  if (!AC) { if (!m) initAudio(); return; }
+  if (m) AC.suspend(); else { AC.resume(); startMusic(); }
+}
+const buzz = p => { try { if (!muted && navigator.vibrate) navigator.vibrate(p); } catch (e) {} };
+let NOISE = null;
+function noiseBuf() {
+  if (NOISE) return NOISE;
+  NOISE = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+  const ch = NOISE.getChannelData(0); for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
+  return NOISE;
+}
+function env(g, t0, peak, a, d) { g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(peak, t0 + a); g.gain.exponentialRampToValueAtTime(0.0001, t0 + a + d); }
 function sPop() {
   if (!AC || muted) return;
-  const t = AC.currentTime, len = 0.18;
-  const buf = AC.createBuffer(1, AC.sampleRate * len, AC.sampleRate), ch = buf.getChannelData(0);
-  for (let i = 0; i < ch.length; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ch.length, 4);
-  const src = AC.createBufferSource(); src.buffer = buf;
+  const t = AC.currentTime;
+  const src = AC.createBufferSource(); src.buffer = noiseBuf();
   const f = AC.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 0.7;
-  const gn = AC.createGain(); gn.gain.value = 0.5;
-  src.connect(f).connect(gn).connect(AC.destination); src.start(t);
+  const gn = AC.createGain(); env(gn, t, 0.45, 0.003, 0.16);
+  src.connect(f).connect(gn).connect(OUT); src.start(t); src.stop(t + 0.2);
   const o = AC.createOscillator(), og = AC.createGain();
   o.type = 'sine'; o.frequency.setValueAtTime(520, t + 0.05); o.frequency.exponentialRampToValueAtTime(140, t + 0.7);
-  og.gain.setValueAtTime(0.0001, t + 0.05); og.gain.exponentialRampToValueAtTime(0.12, t + 0.08); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
-  o.connect(og).connect(AC.destination); o.start(t + 0.05); o.stop(t + 0.8);
+  env(og, t + 0.05, 0.12, 0.03, 0.65); o.connect(og).connect(OUT); o.start(t + 0.05); o.stop(t + 0.8);
 }
-function sTick(freq, vol) {
+function sTick(freq, vol) { // soft UI blip
   if (!AC || muted) return;
   const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
-  o.type = 'triangle'; o.frequency.value = freq;
-  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol || 0.08, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
-  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + 0.3);
+  o.type = 'triangle'; o.frequency.value = freq; env(g, t, vol || 0.07, 0.01, 0.24);
+  o.connect(g).connect(OUT); o.start(t); o.stop(t + 0.3);
+}
+function bell(freq, vol, when) { // music-box / glass bell: fundamental + inharmonic partial
+  const t = when || AC.currentTime;
+  [[1, 1], [2.76, 0.35], [5.4, 0.12]].forEach(([k, a]) => {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = 'sine'; o.frequency.value = freq * k; env(g, t, vol * a, 0.006, k > 1 ? 0.5 : 1.3);
+    o.connect(g).connect(MUS && when ? MUS.bus : OUT); o.start(t); o.stop(t + 1.5);
+  });
+}
+function sDing(combo) { if (!AC || muted) return; bell(988 * Math.pow(2, Math.min(combo - 1, 7) * 2 / 12), 0.09); }
+function sChirp() {
+  if (!AC || muted) return;
+  const t = AC.currentTime;
+  for (let i = 0; i < 2; i++) {
+    const o = AC.createOscillator(), g = AC.createGain(), t0 = t + i * 0.11 + Math.random() * 0.03;
+    o.type = 'sine'; o.frequency.setValueAtTime(2300 + Math.random() * 300, t0); o.frequency.exponentialRampToValueAtTime(3300, t0 + 0.06);
+    env(g, t0, 0.025, 0.005, 0.07); o.connect(g).connect(OUT); o.start(t0); o.stop(t0 + 0.1);
+  }
+}
+function sThunder() {
+  if (!AC || muted) return;
+  const t = AC.currentTime;
+  const src = AC.createBufferSource(); src.buffer = noiseBuf();
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(900, t); lp.frequency.exponentialRampToValueAtTime(160, t + 0.9);
+  const g = AC.createGain(); env(g, t, 0.22, 0.01, 0.95);
+  src.connect(lp).connect(g).connect(OUT); src.start(t); src.stop(t + 1.1);
+  const c = AC.createBufferSource(); c.buffer = noiseBuf();
+  const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500;
+  const cg = AC.createGain(); env(cg, t, 0.08, 0.002, 0.08);
+  c.connect(hp).connect(cg).connect(OUT); c.start(t); c.stop(t + 0.12);
+}
+/* wind: looped noise whose volume follows the climbing speed */
+let WIND = null;
+function startWind() {
+  if (!AC || WIND) return;
+  const src = AC.createBufferSource(); src.buffer = noiseBuf(); src.loop = true;
+  const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 500; bp.Q.value = 0.6;
+  const g = AC.createGain(); g.gain.value = 0;
+  src.connect(bp).connect(g).connect(OUT); src.start();
+  WIND = { g, bp };
+}
+function updateWind() {
+  if (!WIND || !AC) return;
+  const target = state === 'play' ? 0.008 + clamp(climb / U / 255, 0, 1) * 0.03 : 0;
+  WIND.g.gain.setTargetAtTime(target, AC.currentTime, 0.4);
+  WIND.bp.frequency.setTargetAtTime(400 + clamp(climb / U / 255, 0, 1) * 500, AC.currentTime, 0.6);
+}
+/* background music: slow music box over a soft pad, a 16-bar (~55 s) loop with an echo */
+let MUS = null;
+const MIDI = n => 440 * Math.pow(2, (n - 69) / 12);
+const SONG = (() => {
+  // chords for 16 bars (root, third, fifth as MIDI notes in octave 4)
+  const ch = { C: [60, 64, 67], Am: [57, 60, 64], F: [53, 57, 60], G: [55, 59, 62], Em: [52, 55, 59], Dm: [50, 53, 57] };
+  const bars = ['C', 'Am', 'F', 'G', 'C', 'Em', 'F', 'G', 'Am', 'F', 'C', 'G', 'F', 'C', 'Dm', 'G'].map(k => ch[k]);
+  const R = mulberry(2020), mel = [];
+  const rhythm = [[1, 0, 1, 0, 1, 0, 0, 1], [1, 0, 0, 1, 0, 1, 0, 0], [1, 0, 1, 1, 0, 1, 0, 0], [1, 0, 0, 0, 1, 0, 1, 0]];
+  bars.forEach((b, bi) => {
+    const r = rhythm[(bi + (R() < 0.3 ? 1 : 0)) % rhythm.length];
+    let idx = (R() * 3) | 0;
+    for (let s = 0; s < 8; s++) {
+      if (!r[s]) { mel.push(null); continue; }
+      idx = clamp(idx + (R() < 0.5 ? 1 : -1) * (R() < 0.7 ? 1 : 2), 0, 5);
+      const n = b[idx % 3] + 12 * (1 + (idx >= 3 ? 1 : 0)); // octaves 5-6
+      mel.push(n);
+    }
+  });
+  return { bars, mel, step: 0.42 }; // an eighth note every 0.42 s (about 71 bpm)
+})();
+function startMusic() {
+  if (!AC || muted || MUS) return;
+  const out = AC.createGain(); out.gain.value = 0.0001; out.connect(OUT);
+  out.gain.exponentialRampToValueAtTime(0.55, AC.currentTime + 4);
+  const bus = AC.createGain(), dl = AC.createDelay(1.5), fb = AC.createGain(), wet = AC.createGain(), lp = AC.createBiquadFilter();
+  dl.delayTime.value = SONG.step * 1.5; fb.gain.value = 0.3; wet.gain.value = 0.3; lp.type = 'lowpass'; lp.frequency.value = 2600;
+  bus.connect(out); bus.connect(dl); dl.connect(lp).connect(fb).connect(dl); lp.connect(wet).connect(out);
+  MUS = { out, bus, next: AC.currentTime + 0.3, i: 0 };
+  MUS.timer = setInterval(scheduleMusic, 150);
+}
+function scheduleMusic() {
+  if (!AC || !MUS || muted || AC.state !== 'running') return;
+  const night = cam / U / 10 > 700;
+  while (MUS.next < AC.currentTime + 0.6) {
+    const i = MUS.i % SONG.mel.length, t0 = MUS.next, bar = SONG.bars[(i / 8) | 0];
+    if (i % 8 === 0) bar.forEach((n, k) => { // pad: one soft chord per bar
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = k ? 'triangle' : 'sine'; o.frequency.value = MIDI(n - (k ? 0 : 12));
+      g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(k ? 0.012 : 0.03, t0 + 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t0 + SONG.step * 8 + 0.4);
+      o.connect(g).connect(MUS.bus); o.start(t0); o.stop(t0 + SONG.step * 8 + 0.5);
+    });
+    const n = SONG.mel[i];
+    if (n != null) bell(MIDI(n), 0.05, t0);
+    if (night && n != null && (i % 4 === 0)) bell(MIDI(n + 12), 0.018, t0 + SONG.step * 0.5); // twinkles up in space
+    MUS.next += SONG.step; MUS.i++;
+  }
 }
 
 /* ---------- layout ---------- */
@@ -529,6 +632,9 @@ function reset() {
   player = { x: W / 2, tx: W / 2, y: H * 0.64, vx: 0, ch, s: charScale(ch) };
   nextRowM = 22; lastMeter = 0; newBest = false; shakeT = 0; flashT = 0; banner = null; bannerIdx = 0;
   bonus = 0; combo = 0; lastNear = -9; floats = []; won = false; landT = 0; rec = []; toast = null;
+  revived = false; invuln = 0; hitBlink = 0;
+  const runs = store.get('runs', 0) | 0; store.set('runs', runs + 1);
+  hintT = runs < 4 ? 0 : -1; // show the swipe hint for the first few runs
   RNG = mode === 'daily' ? mulberry(DAY_SEED) : Math.random;
   best = store.get(bestKey(), 0) | 0;
   ghost = store.get(ghostKey(), null);
@@ -560,21 +666,63 @@ function addBranch(wy, side, frac) {
   const len = W * frac, s = len / img.width, flip = side === 'R';
   obs.push({ type: 'branch', img, hit: HIT['branch' + n], wy, x: side === 'L' ? len / 2 : W - len / 2, s, flip, rot: srnd(-0.08, 0.08) * (flip ? -1 : 1) });
 }
-function addBird(wy, kind) {
-  const brown = kind === 'bird_b', dir = RNG() < 0.5 ? 1 : -1;
+function addBird(wy, kind, o = {}) {
+  const brown = kind === 'bird_b', dir = o.dir || (RNG() < 0.5 ? 1 : -1);
   const s = (brown ? 92 : 60) * U / (brown ? IMG.bird_b1.width : IMG.bird_w1.width);
-  const sp = (brown ? srnd(55, 105) : srnd(80, 150)) * U * (1 + Math.min(meters() / 1500, 0.6));
+  const sp = (o.speed || (brown ? srnd(55, 105) : srnd(80, 150))) * U * (1 + Math.min(meters() / 1500, 0.6));
+  const drop = o.drop != null ? o.drop : brown && RNG() >= 0.25;
   obs.push({ type: 'bird', brown, frames: brown ? [IMG.bird_b1, IMG.bird_b2] : [IMG.bird_w1, IMG.bird_w2],
-    hit: brown ? HIT.bird_b : HIT.bird_w, wy, x: dir > 0 ? -60 * U : W + 60 * U, vx: dir * sp, s,
-    flip: dir > 0, ph: RNG() * 6, dropped: !brown || RNG() < 0.25, bob: srnd(4, 10) * U });
+    hit: brown ? HIT.bird_b : HIT.bird_w, wy, x: (dir > 0 ? -60 * U : W + 60 * U) - dir * (o.behind || 0) * U, vx: dir * sp, s,
+    flip: dir > 0, ph: RNG() * 6, dropped: !drop, bob: o.bob != null ? o.bob * U : srnd(4, 10) * U });
 }
-function addStorm(wy) {
-  const img = spick([IMG.cloud_blue, IMG.cloud_yellow, IMG.cloud_purple]), s = (W * srnd(0.4, 0.52)) / img.width, per = srnd(2.6, 3.8);
-  obs.push({ type: 'storm', img, wy, x: srnd(0.22, 0.78) * W, s, per, ph: srnd(0, per), boltDx: 0, striking: false, mode: 'calm', strikeN: 0 });
+function addStorm(wy, o = {}) {
+  const img = spick([IMG.cloud_blue, IMG.cloud_yellow, IMG.cloud_purple]), s = (W * (o.w || srnd(0.4, 0.52))) / img.width, per = o.per || srnd(2.6, 3.8);
+  obs.push({ type: 'storm', img, wy, x: (o.x != null ? o.x : srnd(0.22, 0.78)) * W, s, per, ph: o.ph != null ? o.ph : srnd(0, per), boltDx: 0, striking: false, mode: 'calm', strikeN: 0 });
 }
-function addMeteor(wy) {
+function addMeteor(wy, o = {}) {
   const img = IMG.ball, s = srnd(42, 60) * U / img.width;
-  obs.push({ type: 'meteor', img, wy: Math.max(wy, cam + H + 60 * U), x: srnd(0.12, 0.88) * W, vx: srnd(-50, 50) * U, vy: -srnd(110, 190) * U, s, rot: 0, vr: srnd(-3, 3) });
+  obs.push({ type: 'meteor', img, wy, x: (o.x != null ? o.x : srnd(0.12, 0.88)) * W, vx: (o.vx != null ? o.vx : srnd(-50, 50)) * U, vy: -(o.vy || srnd(110, 190)) * U, s, rot: 0, vr: srnd(-3, 3) });
+}
+// a gap of `gap` (fraction of width) centred at gx, closed by a branch from each side
+function addGate(wy, gx, gap) {
+  const l = clamp(gx - gap / 2, 0.1, 0.8), r = clamp(1 - (gx + gap / 2), 0.1, 0.8);
+  addBranch(wy, 'L', l); addBranch(wy + srnd(-6, 6) * U, 'R', r);
+}
+
+/* Designed segments: little set pieces mixed in with the random rows.
+   Each has a height range, a weight, a length in metres and a builder; dm = metres into the segment. */
+const at = (m, dm) => rowWy(m + dm);
+const CHUNKS = [
+  { id: 'zigzag', from: 25, to: 175, w: 3, len: 40, make: m => { const f = RNG() < 0.5; [0, 13, 26, 39].forEach((d, i) => addBranch(at(m, d), (i % 2 === 0) === f ? 'L' : 'R', srnd(0.5, 0.56))); } },
+  { id: 'gate', from: 35, to: 175, w: 2, len: 6, make: m => addGate(at(m, 0), srnd(0.3, 0.7), 0.42) },
+  { id: 'tunnel', from: 70, to: 175, w: 2, len: 40, make: m => { let g = srnd(0.35, 0.65); [0, 20, 40].forEach(d => { addGate(at(m, d), g, 0.44); g = clamp(g + (RNG() < 0.5 ? -1 : 1) * srnd(0.14, 0.22), 0.3, 0.7); }); } },
+  { id: 'branch+bird', from: 40, to: 175, w: 2, len: 14, make: m => { const sd = RNG() < 0.5 ? 'L' : 'R'; addBranch(at(m, 0), sd, 0.55); addBird(at(m, 12), 'bird_w', { dir: sd === 'L' ? -1 : 1 }); } },
+  { id: 'v-flock', from: 30, to: 9999, w: 2, len: 12, make: m => { const dir = RNG() < 0.5 ? 1 : -1, sp = srnd(85, 115); [[0, 0], [1, 4], [1, -4], [2, 8], [2, -8]].forEach(([k, dy]) => addBird(at(m, 6 + dy), 'bird_w', { dir, speed: sp, behind: k * 46, bob: 3 })); } },
+  { id: 'bird-stream', from: 70, to: 9999, w: 2, len: 22, make: m => { let dir = RNG() < 0.5 ? 1 : -1; [0, 11, 22].forEach(d => { addBird(at(m, d), m > 120 && RNG() < 0.5 ? 'bird_b' : 'bird_w', { dir }); dir = -dir; }); } },
+  { id: 'bombers', from: 130, to: 9999, w: 2, len: 10, make: m => { const dir = RNG() < 0.5 ? 1 : -1, sp = srnd(60, 80); addBird(at(m, 0), 'bird_b', { dir, speed: sp, drop: true }); addBird(at(m, 6), 'bird_b', { dir, speed: sp, drop: true, behind: 150 }); } },
+  { id: 'slalom', from: 160, to: 9999, w: 1.5, len: 32, make: m => { let dir = RNG() < 0.5 ? 1 : -1; [0, 16, 32].forEach(d => { addBird(at(m, d), 'bird_w', { dir, speed: srnd(60, 80) }); dir = -dir; }); } },
+  { id: 'storm-pair', from: 220, to: 9999, w: 2, len: 8, make: m => { const per = srnd(2.8, 3.4), ph = srnd(0, per); addStorm(at(m, 0), { x: 0.27, w: 0.42, per, ph }); addStorm(at(m, 2), { x: 0.73, w: 0.42, per, ph: ph + per / 2 }); } },
+  { id: 'storm-ladder', from: 300, to: 9999, w: 1.5, len: 45, make: m => { const per = srnd(2.6, 3.2); [0, 15, 30, 45].forEach((d, i) => addStorm(at(m, d), { x: i % 2 ? 0.7 : 0.3, w: 0.44, per, ph: i * per / 4 })); } },
+  { id: 'storm-wall', from: 420, to: 9999, w: 1.5, len: 8, make: m => { const per = srnd(3, 3.6), ph = srnd(0, per); [0.17, 0.5, 0.83].forEach((x, i) => addStorm(at(m, i), { x, w: 0.34, per, ph: ph + i * per / 3 })); } },
+  { id: 'meteor-shower', from: 650, to: 9999, w: 2, len: 26, make: m => { const ltr = RNG() < 0.5; for (let i = 0; i < 5; i++) addMeteor(at(m, i * 5 + 10), { x: ltr ? 0.15 + i * 0.17 : 0.85 - i * 0.17, vx: srnd(-12, 12), vy: srnd(120, 150) }); } },
+  { id: 'storm+meteors', from: 700, to: 9999, w: 1, len: 12, make: m => { addStorm(at(m, 0), { x: 0.5, w: 0.4 }); addMeteor(at(m, 10), { x: 0.14, vx: 8 }); addMeteor(at(m, 12), { x: 0.86, vx: -8 }); } },
+  { id: 'rest', from: 90, to: 9999, w: 1.2, len: 26, make: () => {} },
+];
+// returns how many metres the planner moves on
+function planNext(m) {
+  if (m > MOON_M - 110) return 20;
+  const usable = CHUNKS.filter(c => m >= c.from && m < c.to);
+  const chance = 0.3 + Math.min(m / 1400, 1) * 0.25;
+  if (usable.length && RNG() < chance) {
+    let tot = 0; for (const c of usable) tot += c.w;
+    let r = RNG() * tot, c = usable[0];
+    for (const u of usable) { if ((r -= u.w) < 0) { c = u; break; } }
+    if (DEBUG) (window.__rows = window.__rows || []).push([Math.round(m * 10) / 10, '#' + c.id]);
+    c.make(m);
+    return c.len + srnd(14, 22) * Math.max(0.7, 1 - m / 1800); // a little air after each set piece
+  }
+  spawnRow(rowWy(m), m);
+  return srnd(15, 23.5) * Math.max(0.62, 1 - m / 1800);
 }
 function addPoop(x, wy) { obs.push({ type: 'poop', img: IMG.poop, x, wy, vy: -rnd(150, 200) * U, s: 28 * U / IMG.poop.width, rot: 0 }); }
 function addDeco(wy) {
@@ -612,12 +760,17 @@ function titleLayout() {
 }
 function overLayout() {
   // sized so it also fits a short landscape screen
-  let ch = Math.min(310 * U, Math.max(230 * U, H * 0.5)), cy = Math.min(H * 0.4, H - ch / 2 - 150 * U);
+  const canRevive = !won && !revived && !TEST, extra = canRevive ? 58 * U : 0;
+  let ch = Math.min(310 * U, Math.max(230 * U, H * 0.5)), cy = Math.min(H * 0.4, H - ch / 2 - 150 * U - extra);
   if (won) { ch *= 0.8; cy = H - ch / 2 - 150 * U; } // leave the moon scene visible above the card
+  if (canRevive && cy - ch / 2 < 8 * U) { ch = Math.max(180 * U, ch - (8 * U - (cy - ch / 2)) * 2); cy = H - ch / 2 - 150 * U - extra; }
   const bi = IMG.btn_restart, bw = W * 0.52, bs = bw / bi.width, bh = bi.height * bs;
-  const by = cy + ch / 2 + 16 * U + bh / 2;
+  let y = cy + ch / 2 + 14 * U;
+  const revive = canRevive ? R(W / 2, y + 23 * U, 170 * U, 46 * U) : null;
+  if (revive) y += 58 * U;
+  const by = y + bh / 2;
   const hy = by + bh / 2 + 18 * U + 21 * U, two = mode === 'daily';
-  return { card: R(W / 2, cy, W * 0.84, ch), btn: R(W / 2, by, bw, bh), bs,
+  return { card: R(W / 2, cy, W * 0.84, ch), btn: R(W / 2, by, bw, bh), bs, revive,
     home: R(two ? W / 2 - 68 * U : W / 2, hy, 124 * U, 42 * U), share: R(W / 2 + 68 * U, hy, 124 * U, 42 * U) };
 }
 function pauseLayout() {
@@ -764,6 +917,7 @@ cv.addEventListener('pointerdown', e => {
   if (state === 'title') return titleTap(p);
   if (state === 'over') return overTap(p);
   if (state === 'land') return;
+  if (state === 'fall') { if (fallT > 0.25) { state = 'over'; overT = 0.25; } return; } // tap to skip the fall
   if (state === 'pause') return pauseTap(p);
   if (state === 'play') {
     if (inR(p, pauseBtn(), 6 * U)) return pauseGame();
@@ -771,7 +925,7 @@ cv.addEventListener('pointerdown', e => {
       const top = H * 0.22, bot = H * 0.8, m = clamp((bot - p.y) / (bot - top), 0, 0.99) * TOPM;
       cam = m * 10 * U; nextRowM = m + 8; obs = []; sTick(700); return;
     }
-    drag = { id: e.pointerId, px: p.x, sx: player.tx };
+    drag = { id: e.pointerId, px: p.x, sx: player.tx }; hintT = -1;
     try { cv.setPointerCapture(e.pointerId); } catch (_) {}
   }
 });
@@ -785,14 +939,14 @@ window.addEventListener('keydown', e => {
   keys[e.key] = true;
   if (e.key === ' ' || e.key === 'Enter') {
     initAudio();
-    if (state === 'title' || (state === 'over' && overT > 0.6)) startGame();
+    if (state === 'title' || (state === 'over' && overT > 0.25)) startGame();
     else if (state === 'pause') state = 'play';
   }
   if ((e.key === 'Escape' || e.key === 'p') && (state === 'play' || state === 'pause')) state === 'play' ? pauseGame() : (state = 'play');
 });
 window.addEventListener('keyup', e => { keys[e.key] = false; });
 
-function toggleSound() { muted = !muted; store.set('mute', muted); if (!muted) { initAudio(); sTick(700); } }
+function toggleSound() { setMuted(!muted); if (!muted) sTick(700); }
 function titleTap(p) {
   const L = titleLayout();
   if (inR(p, L.sound)) return toggleSound();
@@ -801,9 +955,10 @@ function titleTap(p) {
   if (inR(p, L.btn)) startGame();
 }
 function overTap(p) {
-  if (overT < 0.6) return;
+  if (overT < 0.25) return;
   const L = overLayout();
-  if (inR(p, L.btn)) startGame();
+  if (L.revive && inR(p, L.revive)) revive();
+  else if (inR(p, L.btn)) startGame();
   else if (inR(p, L.home)) { state = 'title'; cam = 0; sTick(520); }
   else if (mode === 'daily' && inR(p, L.share)) shareResult();
 }
@@ -822,13 +977,23 @@ function pauseTap(p) {
   else if (inR(p, L.home)) { state = 'title'; cam = 0; sTick(520); }
 }
 function pauseGame() { if (state === 'play') { state = 'pause'; drag = null; sTick(500); } }
+// one free second chance per run: balloons back, a moment of safety, nearby obstacles cleared
+function revive() {
+  revived = true; state = 'play'; hintT = -1; invuln = 2.4; hitBlink = 2.4; combo = 0; newBest = false; drag = null;
+  const p = player; p.y = H * 0.64; p.rot = 0; p.x = clamp(p.x, W * 0.15, W * 0.85); p.tx = p.x;
+  fx = []; parts = [];
+  obs = obs.filter(o => { const sy = H - (o.wy - cam); return sy < p.y - 300 * U || sy > p.y + 180 * U; });
+  for (let i = 0; i < 14; i++) { const a = Math.random() * 6.283, v = rnd(60, 180) * U; parts.push({ img: UI.sparkle, x: p.x, y: p.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60 * U, life: rnd(0.5, 0.9), age: 0 }); }
+  [67, 72, 76, 79].forEach((n, i) => setTimeout(() => { if (AC && !muted) bell(MIDI(n), 0.07); }, i * 90));
+}
 function startGame() { sTick(780); reset(); state = 'play'; }
 
 /* ---------- update ---------- */
 function update(dt) {
   if (state === 'pause') return;
   t += dt;
-  shakeT = Math.max(0, shakeT - dt); flashT = Math.max(0, flashT - dt); hitBlink = Math.max(0, hitBlink - dt);
+  shakeT = Math.max(0, shakeT - dt); flashT = Math.max(0, flashT - dt); hitBlink = Math.max(0, hitBlink - dt); invuln = Math.max(0, invuln - dt);
+  if (state === 'play' && hintT >= 0) { hintT += dt; if (hintT > 4.5 || keys.ArrowLeft || keys.ArrowRight) hintT = -1; }
   if (state === 'play') {
     playT += dt;
     climb = (95 + Math.min(playT * 2.4, 160)) * U;
@@ -838,12 +1003,9 @@ function update(dt) {
     const prevX = player.x, maxStep = 620 * U * dt;
     player.x += clamp((player.tx - player.x) * Math.min(1, dt * 12), -maxStep, maxStep);
     player.vx = (player.x - prevX) / Math.max(dt, 1e-4);
-    while (rowWy(nextRowM) < cam + H + 140 * U) {
-      spawnRow(rowWy(nextRowM), nextRowM);
-      nextRowM += srnd(15, 23.5) * Math.max(0.62, 1 - nextRowM / 1800);
-    }
+    while (rowWy(nextRowM) < cam + H + 140 * U) nextRowM += planNext(nextRowM);
     const mm = meters();
-    if (Math.floor(mm / 100) > Math.floor(lastMeter / 100)) sTick(880 + Math.min(mm, 2000) / 5, 0.05);
+
     lastMeter = mm;
     // ghost recording: height + x every 0.1 s
     while (rec.length * 0.1 <= playT) rec.push([Math.round(cam / U) / 10, Math.round(player.x / W * 1000) / 1000]);
@@ -855,7 +1017,7 @@ function update(dt) {
   } else if (state === 'fall') {
     fallT += dt; climb *= Math.pow(0.05, dt); cam += climb * dt;
     player.fvy += 900 * U * dt; player.y += player.fvy * dt; player.rot += player.vr * dt;
-    if (fallT > 1.5) { state = 'over'; overT = 0; }
+    if (fallT > 1.0) { state = 'over'; overT = 0; }
   } else if (state === 'land') {
     landT += dt; climb *= Math.pow(0.03, dt); cam += climb * dt;
     const mg = moonGeom(), k = 1 - Math.pow(1 - clamp(landT / 1.6, 0, 1), 3);
@@ -863,7 +1025,7 @@ function update(dt) {
     player.y = landFrom.y + (mg.top + 14 * U - 61 * U - landFrom.y) * k;
     if (landT - dt < 1.6 && landT >= 1.6) { // touchdown
       for (let i = 0; i < 18; i++) { const a = Math.random() * 6.283, v = rnd(80, 240) * U; parts.push({ img: Math.random() < 0.5 ? UI.sparkle : pick(UI.dots), x: player.x, y: mg.top + 10 * U, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120 * U, life: rnd(0.8, 1.4), age: 0 }); }
-      [660, 880, 1100, 1320].forEach((f, i) => setTimeout(() => sTick(f, 0.07), i * 110));
+      [72, 76, 79, 84, 88].forEach((n, i) => setTimeout(() => { if (AC && !muted) bell(MIDI(n), 0.08); }, i * 130)); buzz([30, 60, 30]);
     }
     if (landT > 2.6) { state = 'over'; overT = 0; }
   } else if (state === 'over') overT += dt;
@@ -888,8 +1050,10 @@ function update(dt) {
   decos = decos.filter(d => H - (d.wy - cam * d.par) < H + 220 * U);
 
   for (const o of obs) {
+    if ((o.type === 'bird' || o.type === 'meteor') && !o.live) { if (H - (o.wy - cam) > -140 * U) o.live = true; else continue; }
     if (o.type === 'bird') {
       o.x += o.vx * dt;
+      if (!o.chirped && state === 'play' && Math.abs(H - (o.wy - cam) - player.y) < 160 * U && Math.abs(o.x - player.x) < 220 * U) { o.chirped = true; sChirp(); }
       if (!o.dropped && state === 'play') {
         const sy = H - (o.wy - cam);
         if (Math.abs(o.x - player.x) < 26 * U && sy < player.y - 90 * U && sy > 0) { o.dropped = true; addPoop(o.x, o.wy - 10 * U); }
@@ -901,7 +1065,7 @@ function update(dt) {
       if (strike && !o.striking) {
         o.boltDx = rnd(-0.22, 0.22) * o.img.width * o.s; o.strikeN = (o.strikeN || 0) + 1;
         const sy = H - (o.wy - cam);
-        if (sy > -40 * U && sy < H) { flashT = 0.14; if (state === 'play') sTick(180); }
+        if (sy > -40 * U && sy < H) { flashT = 0.14; if (state === 'play') { sThunder(); if (Math.abs(sy - player.y) < 200 * U) buzz(15); } }
       }
       o.striking = strike;
       o.mode = strike || e < 0.75 ? 'dark' : e < 1.35 ? ((q * 14 | 0) % 2 ? 'dark' : 'flash') : 'calm';
@@ -940,6 +1104,7 @@ function gapBetween(A, B) {
 }
 function collide() {
   if (DEBUG && window.__god) return;
+  if (invuln > 0) return; // just revived
   const P = playerCircles(), ph = player.ch.frames[0].height * player.s;
   for (const o of obs) {
     const sy = H - (o.wy - cam);
@@ -961,7 +1126,7 @@ function nearMiss(o, B) {
   floats.push({ img: label('+' + pts, TXT(), C.pink, '#fffaf2'), x: player.x + (cx > player.x ? -40 : 40) * U, y: player.y - 70 * U, age: 0 });
   if (combo > 1) floats.push({ img: label('x' + combo, TXT(), C.purple, '#fffaf2'), x: player.x + (cx > player.x ? -44 : 44) * U, y: player.y - 40 * U, age: -0.05 });
   for (let i = 0; i < 5 + combo; i++) { const a = Math.random() * 6.283, v = rnd(60, 160) * U; parts.push({ img: UI.sparkle, x: mx, y: my, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 80 * U, life: rnd(0.5, 0.9), age: 0 }); }
-  sTick(820 + Math.min(combo, 8) * 90, 0.06);
+  sDing(combo); buzz(10);
 }
 function startLanding() {
   state = 'land'; landT = 0; won = true; drag = null;
@@ -981,7 +1146,7 @@ function finishRun() {
   if (mode === 'daily') { try { for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (/^balloon_d(ghost|best)_/.test(k) && !k.endsWith(DAY)) localStorage.removeItem(k); } } catch (e) {} }
 }
 function die() {
-  sPop(); state = 'fall'; fallT = 0; shakeT = 0.35;
+  sPop(); buzz(40); state = 'fall'; fallT = 0; shakeT = 0.35;
   const p = player, ch = p.ch, img = ch.frames[0];
   const by = p.y - img.height * p.s / 2 + ch.balloons.height * p.s / 2;
   fx.push({ img: ch.balloons, x: p.x, y: by, s: p.s, vy: 160 * U, ph: Math.random() * 6, rot: 0 });
@@ -1142,7 +1307,18 @@ function drawTitle() {
   }
   drawUI(iconBtn(muted ? 'mute' : 'sound'), L.sound.x, L.sound.y);
 }
+function drawHint() {
+  if (hintT < 0 || state !== 'play') return;
+  const a = clamp(Math.min(hintT / 0.3, (4.5 - hintT) / 0.5), 0, 1), y = player.y + 96 * U, cx = player.x;
+  const dx = Math.sin(hintT * 3.4) * 62 * U;
+  ctx.save(); ctx.globalAlpha = a * 0.75; ctx.strokeStyle = '#fffaf2'; ctx.lineWidth = 4 * U; ctx.lineCap = ctx.lineJoin = 'round';
+  [-1, 1].forEach(s => { const x0 = cx + s * 100 * U; ctx.beginPath(); ctx.moveTo(x0 - s * 9 * U, y - 11 * U); ctx.lineTo(x0, y); ctx.lineTo(x0 - s * 9 * U, y + 11 * U); ctx.stroke(); });
+  ctx.restore();
+  for (let k = 3; k >= 1; k--) drawUI(UI.dots[5], cx + Math.sin((hintT - k * 0.06) * 3.4) * 62 * U, y, 1.5, a * 0.18 * (4 - k));
+  drawUI(UI.dots[5], cx + dx, y, 2.4, a);
+}
 function drawHUD() {
+  drawHint();
   const sc = state === 'land' ? resultScore : score(), nw = numberWidth(sc, 30 * U, false), w = nw + 76 * U, y = 44 * U;
   const p = ui('hud' + String(sc).length, () => pill(w, 46 * U, 'rgba(255,252,243,0.9)', C.paperHatch, 41));
   drawUI(p, W / 2, y);
@@ -1213,8 +1389,11 @@ function drawOver() {
   } else if (best > 0) {
     drawUI(label((mode === 'daily' ? 'TODAY ' : 'BEST ') + best, TXT(), C.ink), W / 2, by, 1, a);
   }
-  if (overT > 0.6) {
-    const b = clamp((overT - 0.6) / 0.3, 0, 1);
+  if (overT > 0.25) {
+    const b = clamp((overT - 0.25) / 0.25, 0, 1);
+    if (L.revive) {
+      drawUI(textPill('REVIVE', L.revive.w, L.revive.h, C.purple, '#7a5ab8', 65), L.revive.x, L.revive.y, 1.04 + Math.sin(t * 6) * 0.04, b);
+    }
     drawSprite(IMG.btn_restart, L.btn.x, L.btn.y + Math.sin(t * 3) * 2 * U, L.bs, false, 0, b);
     drawUI(textPill('MENU', L.home.w, L.home.h, 'rgba(255,252,243,0.92)', C.paperHatch, 63, C.ink), L.home.x, L.home.y, 1, b);
     if (mode === 'daily') drawUI(textPill('SHARE', L.share.w, L.share.h, C.pink, '#f39ac0', 64), L.share.x, L.share.y, 1, b);
@@ -1257,13 +1436,13 @@ function draw() {
 
 /* ---------- loop ---------- */
 let last = 0;
-document.addEventListener('visibilitychange', () => { last = 0; if (document.hidden) pauseGame(); });
+document.addEventListener('visibilitychange', () => { last = 0; if (document.hidden) { pauseGame(); if (AC) AC.suspend(); } else if (AC && !muted) AC.resume(); });
 function frame(ts) {
   requestAnimationFrame(frame);
   if (document.hidden) return;
   const dt = last ? Math.min((ts - last) / 1000, 1 / 20) : 1 / 60;
   last = ts;
-  update(dt); draw();
+  update(dt); updateWind(); draw();
 }
 window.__textSheet = () => { const L = ['TO THE MOON! BEST 420', 'PAUSED RESUME MENU', 'FREE FLY DAILY SHARE', 'NEW BEST! TODAY 1234', 'TIME 1:23 +5 x3 +300', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'COPIED! SHARE NOT AVAILABLE HERE', "WHAT'S UP? A&B - 5.0"]; const c = canvas(1000, L.length * 70), x = c.getContext('2d'); x.fillStyle = '#fffcf3'; x.fillRect(0, 0, 1000, c.height); L.forEach((s, i) => { const g = crayonText(s, 40, C.ink); x.drawImage(g, 10, i * 70, g.cssW, g.cssH); }); return c.toDataURL(); };
 window.__setCardStyle = st => { CARD_STYLE = st; UI = {}; bakeStatic(); };
@@ -1271,6 +1450,11 @@ window.__game = { get state() { return state; }, get meters() { return meters();
   get ghost() { return !!ghost; }, setMode: m => { mode = m; }, start: () => startGame(), pause: () => pauseGame(),
   setCam: v => { cam = v * U * 10; nextRowM = v + 8; while (bannerIdx < BANNERS.length && BANNERS[bannerIdx][0] < v - 5) bannerIdx++; } };
 
+// offline play: a service worker keeps a copy of the game once it has been opened online
+try {
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && window.top === window.self)
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+} catch (e) {}
 load().then(fontsReady).then(() => {
   prepare(); resize();
   document.getElementById('loading').remove();
